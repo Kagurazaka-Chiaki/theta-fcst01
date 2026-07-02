@@ -1,0 +1,20 @@
+seed: 42
+states:
+  - new
+  - active
+  - paused
+  - completed
+  - withdrawn
+active_states:
+  - new
+  - active
+  - paused
+absorbing_states:
+  - completed
+  - withdrawn
+segments:
+  - alpha
+  - beta
+  - gamma
+periods: 12
+forecast_period: 10

@@ -1,0 +1,12 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+.ipynb_checkpoints/
+
+outputs/*
+!outputs/.gitkeep
+
+# Local planning/spec files, not public demo content.
+prompt.md
+GOAL.md
