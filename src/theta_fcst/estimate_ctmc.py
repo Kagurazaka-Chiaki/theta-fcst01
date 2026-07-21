@@ -7,7 +7,16 @@ from typing import Any, cast
 
 import pandas as pd
 
-from .utils import ABSORBING_STATES, DATA_DIR, OUTPUT_DIR, STATES, ensure_parent, load_events, stochastic_matrix
+from .utils import (
+    ABSORBING_STATES,
+    DATA_DIR,
+    OUTPUT_DIR,
+    STATES,
+    ensure_parent,
+    load_events,
+    series,
+    stochastic_matrix,
+)
 
 
 @dataclass
@@ -22,32 +31,51 @@ class CTMCEstimator:
 
     states: list[str] = field(default_factory=lambda: STATES.copy())
     absorbing_states: set[str] = field(default_factory=lambda: ABSORBING_STATES.copy())
-    alpha: float = 0.02
 
     def estimate_generator(self, events: pd.DataFrame) -> pd.DataFrame:
+        required = {"from_state", "to_state", "dwell_time", "transition_observed"}
+        missing = sorted(required - set(events.columns))
+        if missing:
+            raise ValueError(f"events missing required columns: {missing}")
+        if events.empty:
+            raise ValueError("events must not be empty")
+
+        from_states = series(events, "from_state").astype(str)
+        to_states = series(events, "to_state").astype(str)
+        unknown = sorted((set(from_states) | set(to_states)) - set(self.states))
+        if unknown:
+            raise ValueError(f"events contain unknown states: {unknown}")
+
+        dwell = cast(pd.Series, pd.to_numeric(series(events, "dwell_time"), errors="coerce"))
+        if dwell.isna().any() or (dwell <= 0).any():
+            raise ValueError("dwell_time must be finite and positive")
+        observed = cast(pd.Series, pd.to_numeric(series(events, "transition_observed"), errors="coerce"))
+        if observed.isna().any() or not observed.isin([0, 1]).all():
+            raise ValueError("transition_observed must contain only 0 or 1")
+        if not (observed.astype(bool).to_numpy() == from_states.ne(to_states).to_numpy()).all():
+            raise ValueError("transition_observed is inconsistent with from_state/to_state")
+
         q = pd.DataFrame(0.0, index=self.states, columns=self.states)
         exposure: dict[str, float] = {}
-        counts: dict[tuple[str, str], float] = {}
-
+        transitions: dict[tuple[str, str], int] = {}
         for row in cast(list[dict[str, Any]], events.to_dict("records")):
             from_state = str(row["from_state"])
             to_state = str(row["to_state"])
             exposure[from_state] = exposure.get(from_state, 0.0) + float(row["dwell_time"])
-            if from_state != to_state:
+            if int(row["transition_observed"]) == 1:
                 key = (from_state, to_state)
-                counts[key] = counts.get(key, 0.0) + 1.0
+                transitions[key] = transitions.get(key, 0) + 1
 
         for from_state in self.states:
             if from_state in self.absorbing_states:
                 continue
-            denom = exposure.get(from_state, 0.0) + self.alpha * (len(self.states) - 1)
+            denom = exposure.get(from_state, 0.0)
             if denom <= 0:
                 continue
             for to_state in self.states:
                 if to_state == from_state:
                     continue
-                count = counts.get((from_state, to_state), 0.0)
-                q.loc[from_state, to_state] = (count + self.alpha) / denom
+                q.loc[from_state, to_state] = transitions.get((from_state, to_state), 0) / denom
             q.loc[from_state, from_state] = -q.loc[from_state].sum()
 
         return q
@@ -60,12 +88,10 @@ def estimate_generator(
     events: pd.DataFrame,
     states: list[str] | None = None,
     absorbing_states: set[str] | None = None,
-    alpha: float = 0.02,
 ) -> pd.DataFrame:
     return CTMCEstimator(
         states=states or STATES.copy(),
         absorbing_states=absorbing_states or ABSORBING_STATES.copy(),
-        alpha=alpha,
     ).estimate_generator(events)
 
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Sanitized synthetic hybrid forecasting demo."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24", "pandas>=3.0", "pyspark>=4.0"]
+dependencies = ["numpy>=1.24", "pandas>=3.0", "pyspark>=4.0", "scipy>=1.14"]
 
 [dependency-groups]
 dev = ["ipykernel>=6.29", "pyright>=1.1.410", "pytest>=8.0"]

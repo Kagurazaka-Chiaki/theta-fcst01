@@ -16,13 +16,19 @@ class ForecastEvaluator:
     def metrics(self, actual: pd.Series, predicted: pd.Series) -> dict[str, float]:
         actual_arr = actual.to_numpy(dtype=float)
         pred_arr = predicted.to_numpy(dtype=float)
+        if len(actual_arr) == 0:
+            raise ValueError("metrics require at least one row")
+        if len(actual_arr) != len(pred_arr):
+            raise ValueError("actual and predicted must have the same length")
+        if not np.isfinite(actual_arr).all() or not np.isfinite(pred_arr).all():
+            raise ValueError("actual and predicted must contain only finite values")
         err = pred_arr - actual_arr
-        denom = np.maximum(np.abs(actual_arr), 1.0)
+        denom = np.sum(np.abs(actual_arr))
         return {
             "rows": float(len(actual_arr)),
             "mae": float(np.mean(np.abs(err))),
             "rmse": float(np.sqrt(np.mean(err**2))),
-            "wmape": float(np.sum(np.abs(err)) / np.sum(denom)),
+            "wape": float(np.sum(np.abs(err)) / denom) if denom else np.nan,
         }
 
     def evaluate(self, forecast: pd.DataFrame) -> pd.DataFrame:

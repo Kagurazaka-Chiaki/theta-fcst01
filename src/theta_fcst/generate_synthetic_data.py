@@ -8,7 +8,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
-from .utils import DATA_DIR, STATES, ensure_parent, stochastic_matrix
+from .utils import DATA_DIR, STATES, ensure_parent
 
 
 SEGMENTS = ["alpha", "beta", "gamma"]
@@ -34,6 +34,7 @@ class SyntheticDataGenerator:
         rows: list[dict[str, object]] = []
         for period in range(self.periods):
             season = 2 * np.pi * period / 4
+            period_duration = 1 / 3 if period < max(1, self.periods // 2) else 1 / 2
             for segment in self.segments:
                 code = SEGMENT_CODES[segment]
                 signal = 0.45 + 0.18 * np.sin(season + code / 3) + rng.normal(0, 0.025)
@@ -43,6 +44,7 @@ class SyntheticDataGenerator:
                     {
                         "period_index": period,
                         "period_label": f"p{period:02d}",
+                        "period_duration": period_duration,
                         "segment": segment,
                         "segment_code": code,
                         "season_sin": np.sin(season),
@@ -55,7 +57,7 @@ class SyntheticDataGenerator:
         return pd.DataFrame(rows)
 
     def event_rows(self, features: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
-        p = stochastic_matrix(self.true_generator(), duration=1.0)
+        q = self.true_generator()
         live_entities: list[dict[str, object]] = []
         rows: list[dict[str, object]] = []
         next_id = 1
@@ -76,23 +78,55 @@ class SyntheticDataGenerator:
             for entity in live_entities:
                 if entity["segment"] != feature["segment"]:
                     continue
-                from_state = str(entity["state"])
-                probs = p.loc[from_state].to_numpy(dtype=float)
-                to_state = str(rng.choice(STATES, p=probs))
-                rows.append(
-                    {
-                        "entity_id": entity["entity_id"],
-                        "segment": entity["segment"],
-                        "entity_start_period": entity["entity_start_period"],
-                        "period_index": int(feature["period_index"]),
-                        "period_label": feature["period_label"],
-                        "from_state": from_state,
-                        "to_state": to_state,
-                        "dwell_time": 1.0,
-                        "transition_observed": int(from_state != to_state),
-                    }
-                )
-                entity["state"] = to_state
+                state = str(entity["state"])
+                remaining = float(feature["period_duration"])
+                spell_index = 0
+                while remaining > 0:
+                    rate = -cast(float, q.at[state, state])
+                    wait = float(rng.exponential(1 / rate)) if rate > 0 else np.inf
+                    if wait >= remaining:
+                        rows.append(
+                            {
+                                "entity_id": entity["entity_id"],
+                                "segment": entity["segment"],
+                                "entity_start_period": entity["entity_start_period"],
+                                "period_index": int(feature["period_index"]),
+                                "period_label": feature["period_label"],
+                                "period_duration": feature["period_duration"],
+                                "spell_index": spell_index,
+                                "from_state": state,
+                                "to_state": state,
+                                "dwell_time": remaining,
+                                "transition_observed": 0,
+                                "period_end": True,
+                            }
+                        )
+                        break
+
+                    probabilities = q.loc[state].clip(lower=0.0)
+                    probabilities.loc[state] = 0.0
+                    probabilities = probabilities / rate
+                    to_state = str(rng.choice(STATES, p=probabilities.to_numpy(dtype=float)))
+                    rows.append(
+                        {
+                            "entity_id": entity["entity_id"],
+                            "segment": entity["segment"],
+                            "entity_start_period": entity["entity_start_period"],
+                            "period_index": int(feature["period_index"]),
+                            "period_label": feature["period_label"],
+                            "period_duration": feature["period_duration"],
+                            "spell_index": spell_index,
+                            "from_state": state,
+                            "to_state": to_state,
+                            "dwell_time": wait,
+                            "transition_observed": 1,
+                            "period_end": False,
+                        }
+                    )
+                    remaining -= wait
+                    state = to_state
+                    spell_index += 1
+                entity["state"] = state
 
         return pd.DataFrame(rows)
 
@@ -122,8 +156,10 @@ def main() -> None:
     events_path = args.data_dir / "synthetic_events.csv"
     features_path = args.data_dir / "synthetic_features.csv"
     ensure_parent(events_path)
-    events.to_csv(events_path, index=False)
-    features.to_csv(features_path, index=False)
+    with events_path.open("w", encoding="utf-8", newline="") as stream:
+        events.to_csv(stream, index=False, lineterminator="\n")
+    with features_path.open("w", encoding="utf-8", newline="") as stream:
+        features.to_csv(stream, index=False, lineterminator="\n")
     print(f"wrote {events_path} ({len(events)} rows)")
     print(f"wrote {features_path} ({len(features)} rows)")
 

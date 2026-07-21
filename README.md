@@ -11,7 +11,7 @@ notebook、Docker、PySpark 和 PostgreSQL ingestion 的基本工程结构。
 
 ## 这个 demo 展示什么
 
-- 确定性 synthetic data generation；
+- 确定性 synthetic CTMC path generation；
 - CTMC transition-rate estimation；
 - generator matrix `Q` 构造；
 - finite-horizon transition probabilities；
@@ -45,10 +45,12 @@ notebook、Docker、PySpark 和 PostgreSQL ingestion 的基本工程结构。
 | `entity_start_period` | 该实体进入系统的 period。 |
 | `period_index` | 整数 period index。 |
 | `period_label` | 展示标签，例如 `p00`。 |
-| `from_state` | interval 开始时的状态。 |
-| `to_state` | interval 结束时的状态。 |
-| `dwell_time` | CTMC rate estimation 使用的 exposure duration。 |
-| `transition_observed` | `from_state` 和 `to_state` 是否不同。 |
+| `period_duration` | 当前 period 的年化时长。 |
+| `spell_index` | entity 在当前 period 内的 dwell spell 顺序。 |
+| `from_state`, `to_state` | spell 的起点状态和终点状态。 |
+| `dwell_time` | 当前状态中的精确 exposure duration。 |
+| `transition_observed` | spell 结束时是否发生真实状态跳转。 |
+| `period_end` | 是否为该 entity-period 唯一的期末右删失记录。 |
 
 `data/synthetic_features.csv`:
 
@@ -56,6 +58,7 @@ notebook、Docker、PySpark 和 PostgreSQL ingestion 的基本工程结构。
 | --- | --- |
 | `period_index` | 整数 period index。 |
 | `period_label` | 展示标签，例如 `p00`。 |
+| `period_duration` | 前半段为 `1/3` 年，后半段为 `1/2` 年。 |
 | `segment` | 虚构分组。 |
 | `segment_code` | regression 使用的分组编码。 |
 | `season_sin`, `season_cos` | 合成 seasonality 特征。 |
@@ -67,12 +70,14 @@ notebook、Docker、PySpark 和 PostgreSQL ingestion 的基本工程结构。
 
 ### CTMC component
 
-`src/theta_fcst/estimate_ctmc.py` 从合成状态 interval 估计 generator matrix
-`Q`。非对角元素来自 transition count / exposure time；对角元素设置为该行
-非对角 rate 的负和，使每一行总和为 0。
+`src/theta_fcst/generate_synthetic_data.py` 按指数等待时间生成完整 CTMC path；
+一个 period 内可以发生多次状态跳转，最后一个 spell 是期末右删失 exposure。
+`src/theta_fcst/estimate_ctmc.py` 用精确跳转次数和 exposure 的 MLE
+`q_ij = N_ij / T_i` 估计 generator matrix `Q`。对角元素设置为该行非对角
+rate 的负和，使每一行总和为 0。
 
-`Q` 会通过 dense matrix exponential 转换成指定 horizon 的 transition
-probability matrix。
+`Q` 通过 SciPy matrix exponential 转换成指定 duration 的 transition
+probability matrix，并在计算前后验证 CTMC 和 stochastic matrix 约束。
 
 选择 CTMC 的原因是：现实中的 reporting period 不一定长度一致。如果一个教学
 日历从三学期制切换到两学期制，普通 discrete-time Markov chain 会默认每一步
@@ -89,9 +94,10 @@ synthetic inflow。
 
 ### Hybrid forecast
 
-`src/theta_fcst/hybrid_forecast.py` 先用 CTMC transition probabilities 预测
-existing synthetic entities 在 forecast period 的 active population，再加上
-regression-predicted inflow，得到 segment-level active-count forecast。
+`src/theta_fcst/hybrid_forecast.py` 使用目标 period 的 duration，把 existing
+synthetic entities 和 period 开始时进入 `new` 状态的 regression-predicted
+inflow 都推进到 period end，再汇总 segment-level active-count forecast。
+实际 active count 也直接来自每个 entity 的 `period_end` 状态。
 
 ### PySpark / PostgreSQL ingestion
 
@@ -115,8 +121,7 @@ theta-fcst01/
 ├── .gitignore
 ├── data/
 │   ├── synthetic_events.csv
-│   ├── synthetic_features.csv
-│   └── synthetic_config.yaml
+│   └── synthetic_features.csv
 ├── notebooks/
 │   └── demo.ipynb
 ├── src/
